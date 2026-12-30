@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="nb"><head><meta charset="utf-8"><title>Graf</title>
+<style>
+ :root{--bg:#fff;--fg:#1f2937;--svak:#6b7280;--kant:#d9dde3;--flate:#f4f6f8;--aks:#1f6fb2}
+ body{margin:0;font:13px/1.35 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+ .rad{display:flex;flex-wrap:wrap;gap:4px;align-items:center;padding:3px 0}
+ .rad b{font-weight:600;color:var(--svak);margin-right:4px;min-width:62px}
+ button,select,input{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--kant);border-radius:5px;padding:4px 9px;min-height:28px;box-sizing:border-box}
+ button{cursor:pointer} button:hover{border-color:var(--aks)} button:focus-visible{outline:2px solid var(--aks);outline-offset:1px}
+ button:disabled{opacity:.45;cursor:default}
+ button[aria-pressed=true]{background:var(--aks);border-color:var(--aks);color:#fff}
+ input[type=color]{padding:2px;width:34px}
+ .skille{width:1px;height:20px;background:var(--kant);margin:0 5px}
+ #hint{color:var(--svak);min-height:18px;padding:2px 0}
+ #graf{width:100%;height:640px;border:1px solid var(--kant);border-radius:6px;box-sizing:border-box;overflow:hidden}
+</style></head><body>
+<div class="rad" id="tegn"><b>Tegn</b></div>
+<div class="rad" id="over"><b>I kursen</b></div>
+<div class="rad" id="under"><b>Under</b></div>
+<div id="hint" role="status"></div>
+<div id="graf"></div>
+<script src="klinecharts.min.js"></script>
+<script>
+const K=klinecharts, $=id=>document.getElementById(id);
+const send=(type,x={})=>parent.postMessage({isStreamlitMessage:true,type,...x},'*');
+const hent=(k,std)=>{try{return JSON.parse(localStorage.getItem(k))??std}catch{return std}};
+const lagre=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{hint('Nettleseren tillater ikke lagring. Tegningene forsvinner når siden lukkes.')}};
+const hint=t=>$('hint').textContent=t||'';
+const OPP='#16896b',NED='#c8453b',BLA='#1f6fb2',ORA='#c77700',LILLA='#7b4bb3',GRA='#8b94a1';
+let chart=null,A=null,nokkel='',valgt=null,mag='normal',hoyde=640;
+
+K.registerLocale('nb-NO',{time:'Dato: ',open:'Å: ',high:'H: ',low:'L: ',close:'S: ',volume:'Vol: ',turnover:'Oms: ',change:'Endr: ',second:'s',minute:'m',hour:'t',day:'D',week:'U',month:'M',year:'Å'});
+
+// --- Indikatorer. Verdiene er regnet ut i Python og ligger på hver kurs. ---
+const lin=(key,title,color,style='solid',size=1)=>({key,title:title+': ',type:'line',styles:()=>({color,style,size,dashedValue:[4,4]})});
+const hjelp=k=>({key:k,type:'line',styles:()=>({color:GRA,style:'dashed',size:1,dashedValue:[4,4]})});
+const reg=(name,shortName,figures,ekstra={})=>{
+  const felt=figures.map(f=>f.key);
+  K.registerIndicator({name,shortName,figures,calc:l=>l.map(d=>{const r={};for(const f of felt){const v=f in FAST?FAST[f]:d[f];if(v!==null&&v!==undefined)r[f]=v}return r}),...ekstra});
+};
+const FAST={g30:30,g70:70,g20:20,g80:80,g25:25};
+const P={series:'price',precision:2};
+reg('S20','Snitt 20',[lin('sma20','20',ORA)],P); reg('S50','Snitt 50',[lin('sma50','50',BLA)],P); reg('S200','Snitt 200',[lin('sma200','200',LILLA,'solid',2)],P);
+reg('EKS','EMA 9/21',[lin('ema9','9',OPP),lin('ema21','21',NED)],P);
+reg('BB','Bollinger 20,2',[lin('bb_ovre','Øvre',BLA),lin('sma20','Midt',GRA,'dashed'),lin('bb_nedre','Nedre',BLA)],P);
+reg('ICHI','Ichimoku',[lin('tenkan','Tenkan',NED),lin('kijun','Kijun',BLA),lin('sky_a','Sky A',OPP),lin('sky_b','Sky B',ORA)],{...P,
+ draw:({ctx,chart,indicator,xAxis,yAxis})=>{const {from,to}=chart.getVisibleRange(),r=indicator.result;
+  ctx.save();ctx.globalAlpha=.13;
+  for(let i=Math.max(from,1);i<to;i++){const a=r[i-1],b=r[i];if(!a||!b||a.sky_a==null||a.sky_b==null||b.sky_a==null||b.sky_b==null)continue;
+   const x0=xAxis.convertToPixel(i-1),x1=xAxis.convertToPixel(i),y=v=>yAxis.convertToPixel(v);
+   ctx.fillStyle=b.sky_a>=b.sky_b?OPP:NED;ctx.beginPath();ctx.moveTo(x0,y(a.sky_a));ctx.lineTo(x1,y(b.sky_a));ctx.lineTo(x1,y(b.sky_b));ctx.lineTo(x0,y(a.sky_b));ctx.closePath();ctx.fill();}
+  ctx.restore();return false;}});
+reg('DEM','DeMark',[],{...P,calc:l=>l.map(d=>({kjop_setup:d.kjop_setup,salg_setup:d.salg_setup,kjop_cd:d.kjop_cd,salg_cd:d.salg_cd,h:d.high,l:d.low})),
+ draw:({ctx,chart,indicator,xAxis,yAxis})=>{const {from,to}=chart.getVisibleRange(),r=indicator.result,bred=chart.getBarSpace().bar>9;
+  ctx.save();ctx.textAlign='center';
+  for(let i=from;i<to;i++){const d=r[i];if(!d)continue;const x=xAxis.convertToPixel(i);
+   const t=(s,under,nr,c)=>{ctx.font=(s?'600 12px':'10px')+' system-ui';ctx.fillStyle=c;const y=yAxis.convertToPixel(under?d.l:d.h);ctx.fillText(nr,x,under?y+13:y-5)};
+   if(d.kjop_cd===13)t(1,1,'13',OPP);else if(d.kjop_setup===9||(bred&&d.kjop_setup>0))t(d.kjop_setup===9,1,d.kjop_setup,OPP);
+   if(d.salg_cd===13)t(1,0,'13',NED);else if(d.salg_setup===9||(bred&&d.salg_setup>0))t(d.salg_setup===9,0,d.salg_setup,NED);}
+  ctx.restore();return true;}});
+const bar=(key,title,farge)=>({key,title:title+': ',type:'bar',baseValue:0,styles:({data})=>({style:'fill',color:farge(data.current||{})})});
+reg('VOLUM','Volum',[bar('volume','Volum',d=>(d.opp?OPP:NED)+'99'),lin('volum_snitt','Snitt 20',ORA)],{series:'volume',shouldFormatBigNumber:true,precision:0,minValue:0,
+ calc:l=>l.map(d=>({volume:d.volume,volum_snitt:d.volum_snitt??undefined,opp:d.close>=d.open}))});
+reg('RSI14','RSI 14',[lin('rsi','RSI',LILLA),hjelp('g30'),hjelp('g70')],{precision:1,minValue:0,maxValue:100});
+reg('STOK','Stokastisk RSI',[lin('stoch_k','K',BLA),lin('stoch_d','D',ORA),hjelp('g20'),hjelp('g80')],{precision:1,minValue:0,maxValue:100});
+reg('MAC','MACD 12,26,9',[bar('macd_hist','Diff',d=>(d.macd_hist>=0?OPP:NED)+'99'),lin('macd','MACD',BLA),lin('macd_signal','Signal',ORA)],{precision:3});
+reg('ADXI','ADX 14',[lin('adx','ADX',LILLA,'solid',2),lin('di_pluss','+DI',OPP),lin('di_minus','−DI',NED),hjelp('g25')],{precision:1,minValue:0});
+
+// --- Egne figurer for formasjoner og nivåer (kan ikke flyttes) ---
+const etikett=(x,y,text,color,align='center')=>({type:'text',ignoreEvent:true,attrs:{x,y,text,align,baseline:'middle'},styles:{color:'#fff',backgroundColor:color,size:11,paddingLeft:4,paddingRight:4,paddingTop:2,paddingBottom:2,borderRadius:3,borderSize:0}});
+K.registerOverlay({name:'formLinje',totalStep:9,createPointFigures:({overlay,coordinates})=>[{type:'line',ignoreEvent:true,attrs:{coordinates},styles:{color:overlay.extendData.farge,size:2,style:overlay.extendData.stiplet?'dashed':'solid',dashedValue:[6,4]}}]});
+K.registerOverlay({name:'formMerke',totalStep:2,createPointFigures:({overlay,coordinates})=>[etikett(coordinates[0].x,coordinates[0].y+(overlay.extendData.under?16:-16),overlay.extendData.tekst,overlay.extendData.farge)]});
+K.registerOverlay({name:'nivaa',totalStep:2,createPointFigures:({overlay,coordinates,bounding})=>[{type:'line',ignoreEvent:true,attrs:{coordinates:[{x:0,y:coordinates[0].y},{x:bounding.width,y:coordinates[0].y}]},styles:{color:overlay.extendData.farge,size:1,style:'dashed',dashedValue:[2,4]}},etikett(bounding.width-4,coordinates[0].y,overlay.extendData.tekst,overlay.extendData.farge,'right')]});
+K.registerOverlay({name:'tekst',totalStep:2,needDefaultPointFigure:true,createPointFigures:({overlay,coordinates})=>[{type:'text',attrs:{x:coordinates[0].x,y:coordinates[0].y-12,text:overlay.extendData||'',align:'center',baseline:'bottom'},styles:{color:'#fff',backgroundColor:(overlay.styles&&overlay.styles.line&&overlay.styles.line.color)||BLA,size:12,borderSize:0}}]});
+
+const VERKTOY=[['segment','Trendlinje'],['rayLine','Forlenget linje'],['horizontalStraightLine','Vannrett'],['verticalStraightLine','Loddrett'],['parallelStraightLine','Kanal'],['fibonacciLine','Fibonacci'],['rect','Rektangel'],['brush','Frihånd']];
+const LAG=[['S20','Snitt 20'],['S50','Snitt 50'],['S200','Snitt 200'],['EKS','EMA 9/21'],['BB','Bollinger'],['ICHI','Ichimoku'],['DEM','DeMark'],['NIV','Støtte/motstand'],['FORM','Formasjoner']];
+const PANEL=[['VOLUM','Volum'],['RSI14','RSI'],['MAC','MACD'],['STOK','Stok. RSI'],['ADXI','ADX']];
+K.registerOverlay({name:'rect',totalStep:3,needDefaultPointFigure:true,needDefaultXAxisFigure:true,needDefaultYAxisFigure:true,createPointFigures:({overlay,coordinates:c})=>c.length<2?[]:[{type:'polygon',attrs:{coordinates:[c[0],{x:c[1].x,y:c[0].y},c[1],{x:c[0].x,y:c[1].y}]},styles:{style:'stroke_fill',color:farge(overlay)+'22',borderColor:farge(overlay),borderSize:1}}]});
+function farge(o){return (o.styles&&o.styles.line&&o.styles.line.color)||BLA}
+
+let paa=new Set(hent('ta:lag',['S50','S200','BB','FORM','VOLUM','RSI14']));
+const tk=()=>'ta:tegn:'+A.ticker+':'+A.tf;
+function lagreTegn(){ if(!chart)return;
+  const l=chart.getOverlays({groupId:'bruker'}).filter(o=>o.currentStep===-1||o.points.length>=1).map(o=>({name:o.name,paneId:o.paneId,points:o.points.map(p=>({timestamp:p.timestamp,dataIndex:p.timestamp?undefined:p.dataIndex,value:p.value})),extendData:o.extendData,styles:o.styles}));
+  if(l.length)lagre(tk(),l);else{try{localStorage.removeItem(tk())}catch{}} }
+const hendelser={onDrawEnd:()=>{hint('Lagret. Klikk på tegningen for å velge den, dra i punktene for å justere.');slippVerktoy();setTimeout(lagreTegn,30)},onPressedMoveEnd:()=>setTimeout(lagreTegn,30),
+  onSelected:e=>{valgt=e.overlay.id;$('slett').disabled=false},onDeselected:()=>{setTimeout(()=>{},0)},onRightClick:e=>{e.preventDefault&&e.preventDefault()}};
+const stil=c=>({line:{color:c,size:2},polygon:{color:c+'22',borderColor:c},point:{color:c,borderColor:c+'55',activeColor:c,activeBorderColor:c+'55'},text:{backgroundColor:c}});
+let aktiv=null;
+function slippVerktoy(){aktiv=null;document.querySelectorAll('[data-v]').forEach(b=>b.setAttribute('aria-pressed','false'))}
+function startTegn(navn,ekstra={}){
+  if(aktiv){chart.removeOverlay({id:aktiv})}
+  const c=$('farge').value;
+  aktiv=chart.createOverlay({name:navn,groupId:'bruker',mode:mag,styles:stil(c),...ekstra,...hendelser});
+}
+function knapp(rad,tekst,klikk,attr={}){const b=document.createElement('button');b.type='button';b.textContent=tekst;for(const k in attr)b.setAttribute(k,attr[k]);b.onclick=()=>klikk(b);$(rad).append(b);return b}
+const skille=r=>{const s=document.createElement('span');s.className='skille';$(r).append(s)};
+VERKTOY.forEach(([v,t])=>knapp('tegn',t,b=>{const p=b.getAttribute('aria-pressed')==='true';if(p&&aktiv)chart.removeOverlay({id:aktiv});slippVerktoy();if(p){hint('');return}
+  b.setAttribute('aria-pressed','true');startTegn(v);hint(v==='brush'?'Hold inne museknappen og tegn.':v==='parallelStraightLine'?'Klikk to punkter for linjen og ett for bredden.':/StraightLine$/.test(v)?'Klikk der linjen skal være.':'Klikk startpunkt og deretter sluttpunkt.')},{'data-v':v,'aria-pressed':'false'}));
+const ti=document.createElement('input');ti.id='tekst';ti.placeholder='Tekst …';ti.setAttribute('aria-label','Tekst til grafen');ti.style.width='90px';$('tegn').append(ti);
+knapp('tegn','Sett inn',()=>{if(!ti.value.trim()){hint('Skriv teksten i feltet først.');ti.focus();return}slippVerktoy();startTegn('tekst',{extendData:ti.value.trim()});ti.value='';hint('Klikk der teksten skal stå.')});
+const f=document.createElement('input');f.type='color';f.id='farge';f.value='#1f6fb2';f.title='Farge';f.setAttribute('aria-label','Farge');$('tegn').append(f);
+knapp('tegn','Magnet',b=>{mag=mag==='normal'?'strong_magnet':'normal';b.setAttribute('aria-pressed',mag!=='normal');hint(mag!=='normal'?'Punktene festes til nærmeste åpning, høy, lav eller slutt.':'')},{'aria-pressed':'false'});
+skille('tegn');
+knapp('tegn','Slett valgt',()=>{if(valgt){chart.removeOverlay({id:valgt});valgt=null;$('slett').disabled=true;lagreTegn();hint('Slettet.')}},{id:'slett',disabled:''});
+let bekreft=0;knapp('tegn','Slett alle',b=>{if(Date.now()-bekreft<3000){chart.removeOverlay({groupId:'bruker'});slippVerktoy();lagreTegn();bekreft=0;hint('Alle tegninger på denne aksjen er slettet.')}else{bekreft=Date.now();hint('Trykk «Slett alle» én gang til for å bekrefte.')}});
+const lagKnapp=(rad,[id,t])=>knapp(rad,t,b=>{paa.has(id)?paa.delete(id):paa.add(id);b.setAttribute('aria-pressed',paa.has(id));lagre('ta:lag',[...paa]);visLag(id)},{'data-lag':id,'aria-pressed':paa.has(id)});
+LAG.forEach(x=>lagKnapp('over',x));PANEL.forEach(x=>lagKnapp('under',x));
+skille('under');
+let log=hent('ta:log',false);const yAkse=()=>chart.overrideYAxis({name:log?'logarithm':'normal',paneId:'candle_pane'});
+knapp('under','Log-skala',b=>{log=!log;b.setAttribute('aria-pressed',log);lagre('ta:log',log);yAkse()},{'aria-pressed':log});
+let type=hent('ta:type','candle_solid');const visType=()=>chart.setStyles({candle:{type}});
+knapp('under','Linjegraf',b=>{type=type==='area'?'candle_solid':'area';b.setAttribute('aria-pressed',type==='area');lagre('ta:type',type);visType()},{'aria-pressed':type==='area'});
+knapp('under','Større graf',b=>{hoyde=hoyde===640?900:640;b.setAttribute('aria-pressed',hoyde===900);$('graf').style.height=hoyde+'px';chart.resize();ramme()},{'aria-pressed':'false'});
+[['3 mnd',65,13],['6 mnd',130,26],['1 år',252,52],['3 år',750,156]].forEach(([t,d,u],i)=>{if(!i)skille('under');knapp('under',t,()=>zoom(A.tf==='uke'?u:d))});
+
+function zoom(n){const w=chart.getSize('candle_pane','main').width-60;chart.setBarSpace(Math.max(1,Math.min(50,w/Math.min(n,A.rader.length))));chart.scrollToRealTime()}
+function visLag(id){
+  const on=paa.has(id);
+  if(id==='NIV'){chart.removeOverlay({groupId:'niv'});if(on)A.nivaaer.forEach(n=>{const s=A.siste>=n.nivaa;chart.createOverlay({name:'nivaa',groupId:'niv',lock:true,zLevel:-1,points:[{timestamp:A.sisteTid,value:n.nivaa}],extendData:{farge:s?OPP:NED,tekst:(s?'Støtte ':'Motstand ')+n.nivaa.toLocaleString('nb-NO',{maximumFractionDigits:2})+' ('+n.antall+' snu)'}})});return}
+  if(id==='FORM'){chart.removeOverlay({groupId:'form'});if(on)A.formasjoner.forEach(q=>{const c=q.retning>0?OPP:q.retning<0?NED:ORA,g={groupId:'form',lock:true};
+     if(q.punkter.length)chart.createOverlay({name:'formLinje',...g,points:q.punkter,extendData:{farge:c}});
+     q.linjer.forEach(l=>chart.createOverlay({name:'formLinje',...g,points:l,extendData:{farge:c,stiplet:true}}));
+     q.merker.forEach(m=>chart.createOverlay({name:'formMerke',...g,points:[{timestamp:m.timestamp,value:m.value}],extendData:{farge:c,tekst:m.tekst,under:/Bunn|omvendt/.test(m.tekst)||q.under}}))});return}
+  const pane=PANEL.some(p=>p[0]===id);
+  chart.removeIndicator({name:id});
+  if(on)pane?chart.createIndicator(id):chart.createIndicator({name:id,paneId:'candle_pane'},true);
+  if(pane)chart.getIndicators({name:id}).forEach(i=>chart.setPaneOptions({id:i.paneId,height:95,minHeight:50}));
+}
+function ramme(){send('streamlit:setFrameHeight',{height:document.body.scrollHeight+4})}
+function tegnGraf(){
+  hint('');
+  if(chart)K.dispose('graf');valgt=null;aktiv=null;slippVerktoy();$('slett').disabled=true;
+  chart=K.init('graf',{locale:'nb-NO',timezone:'UTC',thousandsSeparator:{sign:' '},
+   styles:{grid:{horizontal:{color:'#eef0f3'},vertical:{show:false}},
+    candle:{type,bar:{upColor:OPP,downColor:NED,noChangeColor:GRA,upBorderColor:OPP,downBorderColor:NED,upWickColor:OPP,downWickColor:NED},area:{lineColor:BLA,lineSize:2,backgroundColor:[{offset:0,color:BLA+'08'},{offset:1,color:BLA+'25'}]},priceMark:{last:{upColor:OPP,downColor:NED}}}}});
+  const des=A.siste<10?3:2;
+  chart.setSymbol({ticker:A.ticker,pricePrecision:des,volumePrecision:0});
+  chart.setPeriod({type:A.tf==='uke'?'week':'day',span:1});
+  chart.setDataLoader({getBars:({type:t,callback})=>callback(t==='init'?A.rader:[],false)});
+  setTimeout(()=>{
+    yAkse();chart.setOffsetRightDistance(60);[...LAG,...PANEL].forEach(([id])=>{if(paa.has(id))visLag(id)});
+    hent(tk(),[]).forEach(o=>chart.createOverlay({...o,groupId:'bruker',...hendelser}));
+    zoom(A.tf==='uke'?104:180);ramme();window.klar=true;
+  },30);
+}
+addEventListener('resize',()=>{chart&&chart.resize();ramme()});
+addEventListener('keydown',e=>{if(e.target.tagName==='INPUT')return;if(e.key==='Escape'&&aktiv){chart.removeOverlay({id:aktiv});slippVerktoy();hint('')}if((e.key==='Delete'||e.key==='Backspace')&&valgt)$('slett').click()});
+addEventListener('message',e=>{
+  if(e.data.type!=='streamlit:render')return;
+  const a=e.data.args,ny=a.nokkel;
+  if(ny===nokkel){ramme();return}            // samme aksje: behold zoom og påbegynt tegning
+  nokkel=ny;
+  A={ticker:a.ticker,tf:a.tf,nivaaer:a.nivaaer,formasjoner:a.formasjoner,rader:a.kol.tid.map((t,i)=>{const r={timestamp:t};for(const k in a.kol)if(k!=='tid'){const v=a.kol[k][i];if(v!==null)r[k]=v}return r})};
+  const s=A.rader[A.rader.length-1];A.siste=s.close;A.sisteTid=s.timestamp;
+  tegnGraf();
+});
+send('streamlit:componentReady',{apiVersion:1});
+</script></body></html>

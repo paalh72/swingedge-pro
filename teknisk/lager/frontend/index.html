@@ -1,0 +1,19 @@
+<!doctype html><html lang="nb"><head><meta charset="utf-8"><title>Lagring</title>
+<style>body{margin:0;font:13px system-ui,sans-serif;color:#1f2937}button{font:inherit;background:#fff;border:1px solid #d9dde3;border-radius:5px;padding:5px 9px;cursor:pointer;margin:0 4px 4px 0}button:hover{border-color:#1f6fb2}#m{color:#6b7280}</style></head><body>
+<button id="ut" type="button">Last ned kopi</button><button id="inn" type="button">Hent inn kopi</button><input id="fil" type="file" accept=".json" hidden><div id="m" role="status"></div>
+<script>
+const send=(type,x={})=>parent.postMessage({isStreamlitMessage:true,type,...x},'*'),$=i=>document.getElementById(i),N='ta:data';
+let sist=-1;const les=()=>{try{return localStorage.getItem(N)}catch{return null}};
+const verdi=v=>send('streamlit:setComponentValue',{value:v,dataType:'json'});
+$('ut').onclick=()=>{const o={};for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k.startsWith('ta:'))o[k]=localStorage.getItem(k)}
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(o)],{type:'application/json'}));a.download='teknisk-analyse-kopi.json';a.click();$('m').textContent='Watchlist, filtre og tegninger er lastet ned.'};
+$('inn').onclick=()=>$('fil').click();
+$('fil').onchange=async e=>{try{const o=JSON.parse(await e.target.files[0].text());let n=0;for(const k in o)if(k.startsWith('ta:')&&typeof o[k]==='string'){JSON.parse(o[k]);localStorage.setItem(k,o[k]);n++}
+ if(!n)throw 0;$('m').textContent='Hentet inn. Tegningene vises når du åpner en aksje på nytt.';verdi({data:les(),id:Date.now()})}catch{$('m').textContent='Filen kunne ikke leses. Velg en kopi du har lastet ned herfra.'}e.target.value=''};
+addEventListener('message',e=>{if(e.data.type!=='streamlit:render')return;const a=e.data.args;
+ if(sist===-1){sist=a.nr;if(a.nr===0)verdi({data:les(),id:1})}
+ if(a.nr>0&&a.data){sist=a.nr;try{localStorage.setItem(N,a.data)}catch{$('m').textContent='Nettleseren tillater ikke lagring.'}}
+ send('streamlit:setFrameHeight',{height:document.body.scrollHeight+6})});
+new ResizeObserver(()=>send('streamlit:setFrameHeight',{height:document.body.scrollHeight+6})).observe($('m'));
+send('streamlit:componentReady',{apiVersion:1});
+</script></body></html>
